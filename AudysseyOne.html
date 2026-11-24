@@ -950,6 +950,7 @@
     document.body.removeChild(downloadLink);
   }
   async function optimizerOCA() {
+    const startDelay = delay; // the steps below scale delay, so restore it for the next run
     try {
       const jsonData = JSON.parse(adyContents);
       const tName = checkModelSpeedOfSound(jsonData);
@@ -986,6 +987,7 @@
       document.getElementById('button2').disabled = false;
     }
     finally {
+      delay = startDelay;
       if (rewWasBlocking === false) {await setBlocking(false).catch(error => console.error(error));}
     }
   }
