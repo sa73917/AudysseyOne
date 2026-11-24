@@ -117,6 +117,7 @@
   const baseUrl = `${rewUrl}/measurements`;
   const pollUrl = 'http://localhost:4735/measurements/process-result';
   let averageLvl;
+  let rewWasBlocking;
 
   function checkModelSpeedOfSound(jsonData) {
     const targetModelName = jsonData.targetModelName;
@@ -488,6 +489,14 @@
     for (let j = 0; j < view.byteLength / 4; j++) {points.push([fr.startFreq + j * fr.freqStep, view.getFloat32(j * 4)]);}
     return points;
   }
+  async function setBlocking(enabled) {
+    const response = await fetch(`${rewUrl}/application/blocking`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(enabled)
+    });
+    if (!response.ok) {throw new Error(`Could not set REW API blocking to ${enabled}.`);}
+  }
   async function check_initialConditions() {
     let version;
     try {version = await (await fetch(`${rewUrl}/version`)).json();}
@@ -559,6 +568,9 @@
     } else {
       throw new Error(`Failed to fetch target curve, please start the API server! HTTP status code: ${tcResponse.status}.`);
     }
+    // Blocking makes REW answer each command only once it has finished; optimizerOCA restores the user's setting.
+    rewWasBlocking = await (await fetch(`${rewUrl}/application/blocking`)).json();
+    await setBlocking(true);
     return (nSpeakers);
   }
   async function getVectorAverages() {
@@ -939,6 +951,9 @@
     }
     catch (error) {
       console.error(error, "- program execution has stopped!");
+    }
+    finally {
+      if (rewWasBlocking === false) {await setBlocking(false).catch(error => console.error(error));}
     }
   }
   (function () {
