@@ -682,10 +682,8 @@
   async function alignDelays() {
   console.info('Deriving optimal speaker distances with advanced cross-correlation analysis...');
   let customDistance = new Array(dChannels + 1).fill(0);
-  const minDelay = parseFloat(6.0 / sOs);
-  let mDist = {};
   let mSec = {};
-  var minSec = cDist / sOs;
+  let minSec = Infinity; // earliest cross-correlation offset of any channel
   const indices = Array.from({ length: dChannels }, (_, index) => index + 1);
   const mDelay = await postNext('Cross corr align', indices);
   const measurements = await fetch_mREW();
