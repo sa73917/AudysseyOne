@@ -112,7 +112,9 @@
   let indexSW; let cDist;
   let sOs;
   let delay = 200; //increase this value if your machine is slow and needs more time to process operations
-  const baseUrl = 'http://localhost:4735/measurements';
+  const maxWaitMs = 300000; // longest wait for any single REW reply or process
+  const rewUrl = 'http://localhost:4735';
+  const baseUrl = `${rewUrl}/measurements`;
   const pollUrl = 'http://localhost:4735/measurements/process-result';
   let averageLvl;
 
@@ -386,27 +388,31 @@
     document.getElementById('button1').disabled = true;
     optimizerOCA();
   }
-  async function fetch_mREW(indice = null, method = 'GET', _body = null){
-      let body;
-      let requestUrl;
-      if (indice === null) {requestUrl = baseUrl;} else {requestUrl = baseUrl + `/${indice}`};
-      if (method === 'PUT') {body = _body}
-      while(true) {
+  async function retryREW(what, attempt) {
+      // attempt() returns undefined to ask for another try; give up rather than hang if REW never answers.
+      const deadline = Date.now() + maxWaitMs;
+      while (true) {
           try {
-              const response = await fetch(requestUrl,{
-                method: method,
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(body)
-                });
-              if (!response.ok) {
-                  await new Promise(resolve => setTimeout(resolve, delay)); 
-                  } else {const data = await response.json();
-                          return data;}
-                   
-          } catch (error) { 
+              const result = await attempt();
+              if (result !== undefined) {return result;}
+          } catch (error) {
               console.error('Error fetching result:', error);
-              }
+          }
+          if (Date.now() > deadline) {throw new Error(`REW did not respond within ${maxWaitMs / 1000}s to: ${what}`);}
+          await new Promise(resolve => setTimeout(resolve, delay));
       }
+  }
+  async function fetch_mREW(indice = null, method = 'GET', _body = null){
+      const requestUrl = indice === null ? baseUrl : `${baseUrl}/${indice}`;
+      const body = method === 'PUT' ? _body : undefined;
+      return retryREW(`${method} ${requestUrl}`, async () => {
+          const response = await fetch(requestUrl, {
+            method: method,
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(body)
+            });
+          if (response.ok) {return response.json();}
+      });
   }
   async function postNext(processName, indices, parameters = null) {
       let requestUrl; let body;
@@ -416,108 +422,62 @@
           else body = {processName: processName};
       if (parameters != null) {body = { ...body, parameters: parameters}};
       if (Array.isArray(indices)) {body = { ...body, measurementIndices: indices}};
-          await fetch(requestUrl, {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify(body)
-          });
-      const object = await pollComplete(processName);
-      return object;
+      const response = await fetch(requestUrl, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+      });
+      if (!response.ok) {
+        const reason = await response.json().then(data => data.message, () => response.statusText);
+        throw new Error(`REW rejected ${processName} on measurement(s) ${indices}: ${reason}`);
+      }
+      return pollComplete(processName);
   }
   async function pollComplete(processName) {
-      while(true) {
-          try {
-              const response = await fetch(pollUrl);
-              if (!response.ok) {
-                  throw new Error('Network response was not OK!');
-                  }
-              const data = await response.json();
-              if (data.message === "Completed" && (data.processName === processName || data.processName.startsWith(processName + " ID "))) {
-                  return data;
-                  } else {
-                      await new Promise(resolve => setTimeout(resolve, delay)); 
-                      }
-          } catch (error) { 
-              console.error('Error fetching result:', error);
-              }
-      }
+      return retryREW(`waiting for ${processName}`, async () => {
+          const response = await fetch(pollUrl);
+          if (!response.ok) {throw new Error('Network response was not OK!');}
+          const data = await response.json();
+          if (data.message === "Completed" && (data.processName === processName || data.processName.startsWith(processName + " ID "))) {
+              return data;
+          }
+      });
   }
   async function postSafe(requestUrl, parameters) {
-      while(true) {
-          try {
-              const response = await fetch(requestUrl,{
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(parameters)
-              });
-              if (!response.ok) {
-                  throw new Error('Network response was not OK!');
-                  }
-              const data = await response.json();
-              if (data.message === "Update processed") {
-                  return data;
-                  } else {
-                      await new Promise(resolve => setTimeout(resolve, delay)); 
-                      }
-          } catch (error) { 
-              console.error('Error fetching result:', error);
-              }
-      }
+      return retryREW(`POST ${requestUrl}`, async () => {
+          const response = await fetch(requestUrl, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(parameters)
+          });
+          if (!response.ok) {throw new Error('Network response was not OK!');}
+          const data = await response.json();
+          if (data.message === "Update processed") {return data;}
+      });
   }
   async function postDelete(indice) {
-      const mDeleted = `Measurement ${indice} deleted`
-      while(true) {
-          try {
-              const response = await fetch(`${baseUrl}/${indice}`,{
-                method: 'DELETE',
-                headers: {'Content-Type': 'application/json'},
-                });
-              if (!response.ok) {
-                   throw new Error('Network response was not OK!');
-                  }
-              const data = await response.json();
-              if (data.message === mDeleted) {
-                  return indice;
-                  } else {
-                      await new Promise(resolve => setTimeout(resolve, delay)); 
-                      //delay--;
-                      }
-          } catch (error) { 
-              console.error('Error fetching result:', error);
-              //delay++;
-              await new Promise(resolve => setTimeout(resolve, delay)); 
-              }
-      }
+      const mDeleted = `Measurement ${indice} deleted`;
+      return retryREW(`deleting measurement ${indice}`, async () => {
+          const response = await fetch(`${baseUrl}/${indice}`, {
+            method: 'DELETE',
+            headers: {'Content-Type': 'application/json'},
+            });
+          if (!response.ok) {throw new Error('Network response was not OK!');}
+          const data = await response.json();
+          if (data.message === mDeleted) {return indice;}
+      });
   }
   async function fetchSafe(extUrl, indice, parameters = null) {
     const requestUrl = `${baseUrl}/${indice}/${extUrl}`;
-    let options;
-    if (parameters === null) {
-      options = {
-        method: 'GET'
-      };
-    } else {
-      options = {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(parameters)
-      };
-    }
-    while (true) {
-      try {
-        const response = await fetch(requestUrl, options);
-        if (!response.ok) {
-          await new Promise(resolve => setTimeout(resolve, delay));
-        } else {
-          const data = await response.json();
-          return data;
-        }
-      } catch (error) {
-        console.error('Error fetching result:', error);
-      }
-    }
+    const options = parameters === null ? {method: 'GET'} : {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(parameters)
+    };
+    return retryREW(`${options.method} ${requestUrl}`, async () => {
+      const response = await fetch(requestUrl, options);
+      if (response.ok) {return response.json();}
+    });
   }
   async function fetchFrequencyResponse(indice) {
     // Unsmoothed responses are linearly spaced; REW returns log (ppo) spacing for smoothed ones.
@@ -529,11 +489,31 @@
     return points;
   }
   async function check_initialConditions() {
-    
+    let version;
+    try {version = await (await fetch(`${rewUrl}/version`)).json();}
+    catch (error) {throw new Error(`Cannot reach the REW API at ${rewUrl}, please start the API server!`);}
+    console.info(`Using REW ${version.message} (AudysseyOne was last tested with 5.40 Beta 152 API 0.9.9).`);
     const measurements = await fetch_mREW();
     const titles = {};
     let titleIndices = {};
     const mCount = Object.keys(measurements).length
+    if (mCount === 0) {throw new Error('REW has no measurements, please import the extracted measurements zip first.');}
+    const rewCommands = {
+      'measurements/process-commands': ['Cross corr align', 'Vector average', 'Align SPL', 'Remove IR delays', 'Align IR start', 'Arithmetic'],
+      'measurements/eq/commands': ['Calculate target level', 'Generate target measurement'],
+      'measurements/1/commands': ['Add SPL offset', 'Smooth', 'Minimum phase version']
+    };
+    for (const [path, needed] of Object.entries(rewCommands)) {
+      const available = await (await fetch(`${rewUrl}/${path}`)).json();
+      const missing = needed.filter(command => !available.includes(command));
+      if (missing.length) {throw new Error(`This REW version does not offer the command(s): ${missing.join(', ')}.`);}
+    }
+    // Peak count: originals plus their averages, or 7 per channel once filters and crossovers exist.
+    const needed = Math.max(mCount + dChannels, dChannels * 7);
+    const maxMeasurements = await (await fetch(`${baseUrl}/max-measurements`)).json();
+    if (maxMeasurements < needed) {
+      throw new Error(`REW allows ${maxMeasurements} measurements but this optimization needs ${needed}. Raise "Maximum measurements" in REW Preferences and restart REW.`);
+    }
     for (let i = 1; i <= mCount; i++) {
       const title = measurements[i].title;
       const titleKey = title.replace(/\d+/g, '');
