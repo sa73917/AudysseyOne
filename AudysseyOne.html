@@ -390,6 +390,7 @@
   }
   function startButton_clicked() {
     document.getElementById('button1').disabled = true;
+    document.getElementById('button2').disabled = true; // a second run would interleave with this one in REW
     optimizerOCA();
   }
   async function retryREW(what, attempt) {
@@ -981,6 +982,8 @@
     }
     catch (error) {
       console.error(error, "- program execution has stopped!");
+      document.getElementById('button1').disabled = false;
+      document.getElementById('button2').disabled = false;
     }
     finally {
       if (rewWasBlocking === false) {await setBlocking(false).catch(error => console.error(error));}
