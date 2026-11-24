@@ -519,6 +519,15 @@
       }
     }
   }
+  async function fetchFrequencyResponse(indice) {
+    // Unsmoothed responses are linearly spaced; REW returns log (ppo) spacing for smoothed ones.
+    const fr = await fetchSafe('frequency-response?smoothing=None', indice);
+    if (!(fr.freqStep > 0)) {throw new Error(`REW returned no linear frequency step for measurement ${indice}.`);}
+    const view = new DataView(Uint8Array.from(atob(fr.magnitude), c => c.charCodeAt(0)).buffer);
+    const points = [];
+    for (let j = 0; j < view.byteLength / 4; j++) {points.push([fr.startFreq + j * fr.freqStep, view.getFloat32(j * 4)]);}
+    return points;
+  }
   async function check_initialConditions() {
     
     const measurements = await fetch_mREW();
@@ -799,24 +808,15 @@
       newMeasurements = await fetch_mREW();
       let k=1;
       for (let i = (end + 1); i <= (end + dChannels - 1); i++) {
-        const magBase64 = await fetchSafe('frequency-response', i);
-        const bytes = Uint8Array.from(atob(magBase64.magnitude), c => c.charCodeAt(0));
-        const buffer = bytes.buffer;
-        const floatArray = new Float32Array(buffer);
-        const dataView = new DataView(buffer);  
-        const arr = [];
+        const points = await fetchFrequencyResponse(i);
         const fixedValues = [40, 60, 80, 90, 100, 110, 120, 150];
-        let maxSplValue = -Infinity;
-        let maxSplValueIndex = -1;
-        for (let j = 0; j < 442; j++) {
-          const splValue = dataView.getFloat32(j * 4);
-          arr.push(splValue);
-          if (splValue > maxSplValue) {
-            maxSplValue = splValue;
-            maxSplValueIndex = j;
-          }
+        // Search only where sub and speaker overlap and the AVR offers a crossover; a peak outside 40-150 Hz would snap to an end value anyway.
+        let peak = [0, -Infinity];
+        for (const point of points) {
+          if (point[0] > 150) {break;}
+          if (point[0] >= 40 && point[1] > peak[1]) {peak = point;}
         }
-        const xoFreq = maxSplValueIndex * 0.366211 + 2.929688;
+        const xoFreq = peak[0];
         let roundedXoFreq;
         let minDiff = Infinity;
         for (const value of fixedValues) {
@@ -867,26 +867,18 @@
     for (let i = start; i <= end; i += 5) {
       const mData = await fetch_mREW(i);
       filterTitle[i] = mData.title;
-      const fetchedData = await fetchSafe('frequency-response',i);
-      const magBase64 = fetchedData.magnitude;
-      const startFreq = fetchedData.startFreq;
-      const freqStep = fetchedData.freqStep;
-      const bytes = Uint8Array.from(atob(magBase64), c => c.charCodeAt(0));
-      const buffer = bytes.buffer;
-      const floatArray = new Float32Array(buffer);
-      const dataView = new DataView(buffer);
-      for (let i = 0; i < floatArray.length; i++) {floatArray[i] = dataView.getFloat32(i * 4);}
-      const firstColumn = new Float32Array(floatArray.length);
-      for (let i = 0; i < firstColumn.length; i++) {firstColumn[i] = startFreq + i * freqStep;}
-      const decodedData = new Array(floatArray.length);
-      for (let i = 0; i < decodedData.length; i++) {decodedData[i] = [firstColumn[i], floatArray[i]];}
+      const points = await fetchFrequencyResponse(i);
+      const isSub = filterTitle[i].startsWith('SW');
+      // Correct subs up to their 250 Hz rolloff and speakers up to the 300 Hz room transition
+      // (formerly the first 2703 / 3249 points of REW's 0.091553 Hz grid).
+      const decodedData = points.filter(point => point[0] < (isSub ? 250 : 300));
       const additionalRows = [ //anti HFR1
       [3000, 0.011],[3150, 0.016],[3350, 0.038],[3550, 0.057],[3750, 0.086],[4000, 0.139],[4250, 0.208],
       [4500, 0.288],[4750, 0.377],[5000, 0.473],[5300, 0.591],[5600, 0.710],[6000, 0.872],[6300, 0.993],
       [6700, 1.151],[7100, 1.307],[7500, 1.449],[8000, 1.587],[8500, 1.701],[9000, 1.802],[9500, 1.902],
       [10000, 2.005],[10600, 2.137],[11200, 2.303],[11800, 2.515],[12500, 2.810],[13200, 3.128],[14000, 3.518],
       [15000, 4.063],[16000, 4.735],[17000, 5.522],[18000, 6.281],[19000, 6.876],[20000, 7.225]];
-      const combinedData = [...decodedData.slice(0, filterTitle[i].startsWith('SW') ? 2703 : 3249), ...additionalRows.filter(row => !filterTitle[i].startsWith('SW'))];
+      const combinedData = [...decodedData, ...(isSub ? [] : additionalRows)];
       const customTargetCurvePoints = combinedData.map(point => `{${point[0]}, ${point[1]}}`);
       const thisChannel = jsonData.detectedChannels.find(channel => channel.commandId === filterTitle[i]);
       thisChannel.customTargetCurvePoints = customTargetCurvePoints;
