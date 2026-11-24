@@ -172,24 +172,27 @@
     }
     subtrueMaxDelay = 6.0 - subtrueMaxDelay;
     subtrueMaxTrim = -(12.0 + subtrueMaxTrim) / 2;
-    cDist = parseFloat(jsonData.detectedChannels[1].customDistance);
-    if (!cDist > 0.0) {cDist = parseFloat(jsonData.detectedChannels[1].channelReport.distance);}
-
-        if (cDist === 0) {
-          const result = await swal.fire({
-            confirmButtonColor: "#6fa3e7",
-            text: "Audyssey was not able to set your speaker distances due to excessive subwoofer delay. Please enter the actual distance of your center speaker to your main listening position (in meters) to proceed with the optimization:",
-            input: 'text',
-            showCancelButton: true
-          });
-
-            if (result.isConfirmed) {
-              const userInput = result.value;
-              cDist = parseFloat(userInput);
-              console.info(`Center speaker actual distance is set at ${cDist}m based on user input.`);
-            }
-          
-    } 
+  }
+  async function setReferenceDistance(jsonData) {
+    // Cross corr align keeps REW measurement 1 fixed, so every distance is that channel's distance plus an offset.
+    const titleKey = (await fetch_mREW(1)).title.replace(/\d+/g, '');
+    const channel = jsonData.detectedChannels.find(ch => ch.commandId.replace(/\d+/g, '') === titleKey);
+    if (!channel) {throw new Error(`REW measurement 1 (${titleKey}) matches no channel in the .ady file.`);}
+    cDist = parseFloat(channel.customDistance);
+    if (!(cDist > 0)) {cDist = parseFloat(channel.channelReport.distance);}
+    if (!(cDist > 0)) {
+      const result = await swal.fire({
+        confirmButtonColor: "#6fa3e7",
+        text: `Audyssey was not able to set your speaker distances due to excessive subwoofer delay. Please enter the actual distance of your ${channel.commandId} speaker to your main listening position (in meters) to proceed with the optimization:`,
+        input: 'text',
+        inputValidator: value => (parseFloat(value) > 0 ? null : 'Please enter a distance in meters greater than 0.'),
+        showCancelButton: true
+      });
+      if (!result.isConfirmed) {throw new Error(`No distance was entered for the ${channel.commandId} speaker.`);}
+      cDist = parseFloat(result.value);
+      console.info(`${channel.commandId} speaker actual distance is set at ${cDist}m based on user input.`);
+    }
+    console.info(`Speaker distances are calculated relative to ${channel.commandId} at ${cDist}m.`);
   }
   function handle_adyUpload(event) {
     document.getElementById("button2").disabled = false;
@@ -956,6 +959,7 @@
       var nSpeakers = await check_initialConditions();
       console.info(`************************************************************************************************************************`);
       if (nSpeakers === dChannels) {console.info('Optimization process started...');} else {throw Error('Number of channels mismatch!');}
+      await setReferenceDistance(jsonData);
       await getVectorAverages();
       const customLevel = await alignLevels();
       const customDistance = await alignDelays();
