@@ -913,6 +913,19 @@
         channel.delayAdjustment = "0.0";
       }
     }
+    // The AVR takes 0-18 m. Distances only set relative delays, so shifting them all together is lossless.
+    const shift = Math.max(0, -Math.min(...jsonData.detectedChannels.map(channel => channel.customDistance)));
+    if (shift > 0) {console.warn(`Raised every speaker distance by ${shift.toFixed(2)}m so none is below 0m; relative delays are unchanged.`);}
+    for (const channel of jsonData.detectedChannels) {
+      if (shift > 0) {
+        channel.customDistance = Number((channel.customDistance + shift).toFixed(2));
+        if (channel.commandId.startsWith("SW")) {channel.channelReport.distance = Number((channel.channelReport.distance + shift).toFixed(2));}
+      }
+      if (channel.customDistance > 18) {
+        console.warn(`${channel.commandId} distance of ${channel.customDistance}m was capped at the AV Receiver's 18m maximum, so its timing will be off!`);
+        channel.customDistance = 18;
+      }
+    }
     const cleanUp = await fetch_mREW();
     delay *= 0.4;
     for (let i = dChannels * 7; i > dChannels + 1; i --){
