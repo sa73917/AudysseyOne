@@ -485,9 +485,29 @@
     const fr = await fetchSafe('frequency-response?smoothing=None', indice);
     if (!(fr.freqStep > 0)) {throw new Error(`REW returned no linear frequency step for measurement ${indice}.`);}
     const view = new DataView(Uint8Array.from(atob(fr.magnitude), c => c.charCodeAt(0)).buffer);
+    const phase = new DataView(Uint8Array.from(atob(fr.phase), c => c.charCodeAt(0)).buffer);
     const points = [];
-    for (let j = 0; j < view.byteLength / 4; j++) {points.push([fr.startFreq + j * fr.freqStep, view.getFloat32(j * 4)]);}
-    return points;
+    for (let j = 0; j < view.byteLength / 4; j++) {points.push([fr.startFreq + j * fr.freqStep, view.getFloat32(j * 4), phase.getFloat32(j * 4)]);}
+    return points; // [Hz, dB, phase in degrees]
+  }
+  function crossoverLoss(sub, speaker, fc) {
+    // dB lost to cancellation when the AVR crosses sub and speaker over at fc, averaged per octave over fc/2..2fc.
+    // AVR bass management model: 4th-order Linkwitz-Riley low-pass on the sub, 2nd-order Butterworth high-pass on the speaker.
+    const cmul = (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
+    const cdiv = (a, b) => {const d = b[0] * b[0] + b[1] * b[1]; return [(a[0] * b[0] + a[1] * b[1]) / d, (a[1] * b[0] - a[0] * b[1]) / d];};
+    const polar = (dB, deg) => {const m = 10 ** (dB / 20), r = deg * Math.PI / 180; return [m * Math.cos(r), m * Math.sin(r)];};
+    let loss = 0, weight = 0;
+    for (let j = 0; j < sub.length; j++) {
+      const f = sub[j][0], x = f / fc;
+      if (f < fc / 2) {continue;}
+      if (f > fc * 2) {break;}
+      const butterworth = [1 - x * x, Math.SQRT2 * x];
+      const lp = cmul(polar(sub[j][1], sub[j][2]), cdiv([1, 0], cmul(butterworth, butterworth)));
+      const hp = cmul(polar(speaker[j][1], speaker[j][2]), cdiv([-x * x, 0], butterworth));
+      loss += 20 * Math.log10((Math.hypot(...lp) + Math.hypot(...hp)) / Math.hypot(lp[0] + hp[0], lp[1] + hp[1])) / f;
+      weight += 1 / f;
+    }
+    return loss / weight;
   }
   async function setBlocking(enabled) {
     const response = await fetch(`${rewUrl}/application/blocking`, {
@@ -797,30 +817,22 @@
       const newIndex = Object.keys(newMeasurements).length;
       await fetch_mREW(newIndex, 'PUT', {title: newTitle});
         }
-      newMeasurements = await fetch_mREW();
+      // Cross corr align moved each speaker's final into time alignment with the sub's, which stays put.
+      const sub = await fetchFrequencyResponse(indexSWf);
+      const fixedValues = [40, 60, 80, 90, 100, 110, 120, 150];
       let k=1;
       for (let i = (end + 1); i <= (end + dChannels - 1); i++) {
-        const points = await fetchFrequencyResponse(i);
-        const fixedValues = [40, 60, 80, 90, 100, 110, 120, 150];
-        // Search only where sub and speaker overlap and the AVR offers a crossover; a peak outside 40-150 Hz would snap to an end value anyway.
-        let peak = [0, -Infinity];
-        for (const point of points) {
-          if (point[0] > 150) {break;}
-          if (point[0] >= 40 && point[1] > peak[1]) {peak = point;}
-        }
-        const xoFreq = peak[0];
-        let roundedXoFreq;
-        let minDiff = Infinity;
-        for (const value of fixedValues) {
-          const diff = Math.abs(xoFreq - value);
-          if (diff < minDiff) {
-            minDiff = diff;
-            roundedXoFreq = value;
-          }
-        }
-        console.log(`Calculated optimal crossover frequency between ${newMeasurements[i].title.slice(0,-2)} and the subwoofer: ${xoFreq}Hz, nearest match in the unit: ${roundedXoFreq}Hz`)
         if (k === indexSW) {k++;}
-        customCrossover[k] = String(roundedXoFreq).slice(0, 2);
+        const speakerFinal = dChannels + k * 5 + 1;
+        const speaker = await fetchFrequencyResponse(speakerFinal);
+        if (speaker.length !== sub.length || speaker[0][0] !== sub[0][0]) {throw new Error(`${measurements[speakerFinal].title} and the subwoofer have different frequency grids.`);}
+        const losses = fixedValues.map(fc => crossoverLoss(sub, speaker, fc));
+        // Within 0.1 dB of the least loss, measurement noise decides: prefer the candidate nearest the THX 80 Hz default.
+        const minLoss = Math.min(...losses);
+        const best = losses.map((loss, n) => n).filter(n => losses[n] <= minLoss + 0.1)
+          .sort((a, b) => Math.abs(fixedValues[a] - 80) - Math.abs(fixedValues[b] - 80) || losses[a] - losses[b])[0];
+        console.log(`${measurements[speakerFinal].title.slice(0,-5)} summation loss with the subwoofer: ${fixedValues.map((fc, n) => `${fc}Hz ${losses[n].toFixed(2)}dB`).join(', ')} => crossover ${fixedValues[best]}Hz`);
+        customCrossover[k] = String(fixedValues[best]).slice(0, 2); // .ady encodes 100-150 Hz as "10".."15"
         k++;
       }
       console.info(`Done!`);
