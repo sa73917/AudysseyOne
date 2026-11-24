@@ -655,7 +655,7 @@
           console.warn(`Be advised to repeat Audyssey calibration process after re-adjusting subwoofer volume!`);
           console.info(`The algorithm will now apply maximum possible volume setting to the subwoofer and continue.`);
           console.warn("However, optimization will not result in the best achiveable performance!");
-          volDeltaNew = Math.max(subtrueMaxTrim, Math.min(12, volDelta));
+          volDeltaNew = Math.max(subtrueMaxTrim, Math.min(6.0, volDelta));
         }
         customLevel[i] = (Math.round(volDeltaNew * 4) / 2).toFixed(1);
         console.log(`${title[indexSW].slice(0,-1)}: ${customLevel[i]} dB ; with ${volDeltaNew * 2 - customLevel[i]} dB filter compensation`);
@@ -900,7 +900,10 @@
     for (let channel of jsonData.detectedChannels) {
       if (channel.commandId.startsWith("SW")) {
         let customDistanceValue = parseFloat(customDistance[indexSW]) + parseFloat(channel.delayAdjustment);
-        let customLevelValue = parseFloat(customLevel[indexSW]) + parseFloat(channel.trimAdjustment);
+        // The AVR takes -12..+12 dB in 0.5 dB steps, and each sub's own trim is added after the clamp in alignLevels.
+        const rawLevel = parseFloat(customLevel[indexSW]) + parseFloat(channel.trimAdjustment);
+        const customLevelValue = Math.max(-12, Math.min(12, Math.round(rawLevel * 2) / 2));
+        if (customLevelValue !== rawLevel) {console.warn(`${channel.commandId} level of ${rawLevel} dB was set to ${customLevelValue} dB to fit the AV Receiver's -12..+12 dB range and 0.5 dB steps.`);}
         channel.customDistance = parseFloat(customDistanceValue);
         let distanceValue = parseFloat(customDistance[indexSW]);
         channel.channelReport.distance = parseFloat(distanceValue);
