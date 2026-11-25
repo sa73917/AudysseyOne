@@ -38,7 +38,9 @@ of it no longer match the code: for example, the 80 Hz crossover floor and "line
 The steps are not obvious from the function names:
 
 - **`dChannels`** is the channel count from the `.ady`, counting the subwoofers as one (SW1 owns the
-  measurements). **`indexSW`** is the sub's 1-based position among the REW averages.
+  measurements). **`indexSW`** is the sub's 1-based position among the REW averages. `updateConstants`
+  refuses a file in which more than one sub has its own measurements, because the REW titles of SW1 and
+  SW2 would merge.
 - **`check_initialConditions`** checks the following before touching REW:
   - REW is reachable, and its version is logged;
   - measurements exist;

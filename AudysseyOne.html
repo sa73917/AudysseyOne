@@ -160,6 +160,12 @@
       }
     }
     if (nSubs === 0) {throw new Error('Optimization will not work with systems with NO subwoofer!')}
+    // REW titles drop the digits, so SW1 and SW2 measurements would merge into one "SW" channel.
+    const measuredSubs = jsonData.detectedChannels.filter(channel => channel.commandId.startsWith("SW") && Object.keys(channel.responseData || {}).length > 0);
+    if (measuredSubs.length > 1) {
+      const directional = jsonData.subwooferMode === "Directional" ? ' Subwoofer Mode is "Directional", which measures each subwoofer separately; calibrate in "Standard" mode instead.' : '';
+      throw new Error(`The .ady file has separate measurements for ${measuredSubs.map(channel => channel.commandId).join(', ')}, but AudysseyOne can only optimize one combined subwoofer measurement (SW1).${directional}`);
+    }
     subtrueMaxDelay = 0.0;
     subtrueMaxTrim = 0.0;
     if (nSubs > 1) {
