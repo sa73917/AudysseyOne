@@ -928,6 +928,14 @@
         channel.customDistance = 18;
       }
     }
+    // The AVR also needs every distance, subwoofers included, within 6m of the nearest one.
+    const nearest = Math.min(...jsonData.detectedChannels.map(channel => channel.customDistance));
+    for (const channel of jsonData.detectedChannels) {
+      if (Number((channel.customDistance - nearest).toFixed(2)) > 6) {
+        console.warn(`${channel.commandId} distance of ${channel.customDistance}m is more than the AV Receiver's 6m beyond the nearest speaker (${nearest}m), so it was set to ${(nearest + 6).toFixed(2)}m and its timing will be off!`);
+        channel.customDistance = Number((nearest + 6).toFixed(2));
+      }
+    }
     const cleanUp = await fetch_mREW();
     delay *= 0.4;
     for (let i = dChannels * 7; i > dChannels + 1; i --){

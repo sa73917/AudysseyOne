@@ -76,7 +76,8 @@ The steps are not obvious from the function names:
     fixed "anti-HFR1" points from 3 to 20 kHz;
   - sets levels, distances, crossovers and speaker type;
   - folds each sub's `trimAdjustment`/`delayAdjustment` into its level and distance;
-  - clamps levels to −12..+12 dB in 0.5 dB steps and distances to 0..18 m;
+  - clamps levels to −12..+12 dB in 0.5 dB steps;
+  - clamps distances to 0..18 m, and to no more than 6 m beyond the nearest channel (subs included);
   - turns off Dynamic EQ, Dynamic Volume and LFC.
 
 ## REW API helpers and behaviour
