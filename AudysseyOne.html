@@ -650,6 +650,14 @@
     averageLvl = parseFloat(targetSum / (dChannels - 1.0));
     console.info(`Optimized target volume level for all speakers: ${averageLvl} dB`);
     console.info(`Total number of speakers averaged (excludes subwoofer): ${dChannels - 1}`);
+    // Move the target by the least amount that fits every speaker in the AVR's +/-12 dB trim range, keeping the level differences.
+    const needed = Object.values(target).map(level => averageLvl - level);
+    const raise = -12 - Math.min(...needed), lower = 12 - Math.max(...needed); // smallest and largest shift that fit
+    const shift = raise > lower ? 0 : raise > 0 ? Math.min(lower, raise + 0.01) : lower < 0 ? Math.max(raise, lower - 0.01) : 0;
+    if (shift !== 0) {
+      averageLvl += shift;
+      console.warn(`Target volume level moved ${shift > 0 ? 'up' : 'down'} ${Math.abs(shift).toFixed(2)} dB to ${averageLvl} dB so every speaker fits the AV Receiver's +/-12 dB range; adjust the master volume by ${(-shift).toFixed(1)} dB to compensate.`);
+    }
     console.log('Finalized speaker volume settings:');
     for (let i = 1; i <= dChannels; i++) {
       if (i === indexSW) {
