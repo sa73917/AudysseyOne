@@ -189,7 +189,7 @@
     if (!(cDist > 0)) {
       const result = await swal.fire({
         confirmButtonColor: "#6fa3e7",
-        text: `Audyssey was not able to set your speaker distances due to excessive subwoofer delay. Please enter the actual distance of your ${channel.commandId} speaker to your main listening position (in meters) to proceed with the optimization:`,
+        text: `The .ady file has no speaker distances (the MultEQ Editor app exports them as 0). Please enter the actual distance of your ${channel.commandId} speaker to your main listening position (in meters) to proceed with the optimization:`,
         input: 'text',
         inputValidator: value => (parseFloat(value) > 0 ? null : 'Please enter a distance in meters greater than 0.'),
         showCancelButton: true
