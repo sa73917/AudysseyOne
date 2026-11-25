@@ -80,6 +80,7 @@ The steps are not obvious from the function names:
   - folds each sub's `trimAdjustment`/`delayAdjustment` into its level and distance;
   - clamps levels to −12..+12 dB in 0.5 dB steps;
   - clamps distances to 0..18 m, and to no more than 6 m beyond the nearest channel (subs included);
+  - limits filter points to the receiver's −20 dB maximum cut;
   - turns off Dynamic EQ, Dynamic Volume and LFC.
 
 ## REW API helpers and behaviour
