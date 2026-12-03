@@ -765,6 +765,22 @@
     customDistance[i] = Number((cDist + (mSec[i] * sOs)).toFixed(2));
     console.log(`${measurements[i].title.slice(0, -1)}: ${customDistance[i]}m`);
   }
+  // Cross-check against each IR's onset (first sample within 20 dB of its peak) at mic position 0, which the averages are aligned to.
+  // A large disagreement usually means the cross-correlation locked onto a reflection.
+  const channels = JSON.parse(adyContents).detectedChannels;
+  const onset = title => {
+    const ir = Object.values(channels.find(channel => channel.commandId === title.slice(0, -1)).responseData)[0].map(Math.abs);
+    const peak = Math.max(...ir);
+    return ir.findIndex(sample => sample >= peak / 10) / 48000;
+  };
+  const onset1 = onset(measurements[1].title);
+  for (let i = 2; i <= dChannels; i++) {
+    if (i === indexSW) {continue;}
+    const expected = cDist + (onset(measurements[i].title) - onset1) * sOs;
+    if (Math.abs(customDistance[i] - expected) > 0.3) {
+      console.warn(`${measurements[i].title.slice(0, -1)}: cross-correlation gives ${customDistance[i]}m but the impulse response onset gives ${expected.toFixed(2)}m. Check this speaker's distance.`);
+    }
+  }
   console.info(`************************************************************************************************************************`);
   return customDistance;
   }
