@@ -95,6 +95,13 @@
       <li>Start the REW API server (Under Preferences, navigate to API).</li>
       <li>For better performance, keep REW on "SPL & Phase" tab, untick "Animate measurement list" in Preferences/View and close all REW child windows.</li>
     </ol>
+    <p>
+      <label for="averaging">Correction filters from the mic positions':</label>
+      <select id="averaging">
+        <option value="vector">vector average (default)</option>
+        <option value="power">power (RMS) average</option>
+      </select>
+    </p>
     <div class="button-container">
       <button id="button2" onclick="startButton_clicked()" disabled>Start Optimization</button>
     </div>
@@ -118,6 +125,8 @@
   const pollUrl = 'http://localhost:4735/measurements/process-result';
   let averageLvl;
   let rewWasBlocking;
+  // Power averaging: per channel, the impulse response of the mic positions' RMS + phase average, and its level above the vector average.
+  let powerAveraging = false; let powerAverages = {};
 
   function checkModelSpeedOfSound(jsonData) {
     const targetModelName = jsonData.targetModelName;
@@ -399,6 +408,7 @@
   function startButton_clicked() {
     document.getElementById('button1').disabled = true;
     document.getElementById('button2').disabled = true; // a second run would interleave with this one in REW
+    powerAveraging = document.getElementById('averaging').value === 'power';
     optimizerOCA();
   }
   async function retryREW(what, attempt) {
@@ -502,6 +512,19 @@
     for (let j = 0; j < view.byteLength / 4; j++) {points.push([fr.startFreq + j * fr.freqStep, view.getFloat32(j * 4), phase.getFloat32(j * 4)]);}
     return points; // [Hz, dB, phase in degrees]
   }
+  async function bandLevel(indice) {
+    // Mean dB from 20 to 300 Hz, the band the filters correct.
+    const band = (await fetchFrequencyResponse(indice)).filter(point => point[0] >= 20 && point[0] <= 300);
+    return band.reduce((sum, point) => sum + point[1], 0) / band.length;
+  }
+  async function importImpulseResponse(title, ir) {
+    // Adds a measurement from an impulse response fetched from REW; REW imports it in the background.
+    const count = Object.keys(await fetch_mREW()).length;
+    const response = await fetch(`${rewUrl}/import/impulse-response-data`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({identifier: title, startTime: ir.startTime, sampleRate: ir.sampleRate, data: ir.data})});
+    if (!response.ok) {throw new Error(`REW rejected the import of ${title}: ${response.statusText}`);}
+    await retryREW(`import of ${title}`, async () => Object.keys(await fetch_mREW()).length > count ? true : undefined);
+  }
   function crossoverTerms(sub, speaker, fc) {
     // Points every 1/96 octave from fc/2 to 2fc as [sub low-pass re, im, speaker high-pass re, im, |low-pass| + |high-pass|, f].
     // Log spacing makes a plain mean a per-octave average and keeps the sub search fast.
@@ -594,7 +617,7 @@
     const mCount = Object.keys(measurements).length
     if (mCount === 0) {throw new Error('REW has no measurements, please import the extracted measurements zip first.');}
     const rewCommands = {
-      'measurements/process-commands': ['Cross corr align', 'Vector average', 'Align SPL', 'Arithmetic'],
+      'measurements/process-commands': ['Cross corr align', 'Vector average', 'Magn plus phase average', 'Align SPL', 'Arithmetic'],
       'measurements/eq/commands': ['Calculate target level', 'Generate target measurement'],
       'measurements/1/commands': ['Add SPL offset', 'Smooth', 'Minimum phase version']
     };
@@ -671,6 +694,12 @@
       const tIndex = mCount + 1 + (i - 1) / micPositions;
       const newTitle = measurements[i].title.slice(0,-1) + "o";
       await fetch_mREW(tIndex, 'PUT', {title: newTitle});
+      if (powerAveraging) {
+        // REW's RMS + phase average keeps an impulse response, so the filter chain can use it. Keep it here: the positions are deleted below.
+        await postNext('Magn plus phase average', indices);
+        powerAverages[(i - 1) / micPositions + 1] = {ir: await fetchSafe('impulse-response', tIndex + 1), gain: await bandLevel(tIndex + 1) - await bandLevel(tIndex)};
+        await postDelete(tIndex + 1);
+      }
     };
     console.info(`Done!`);
     console.info(`************************************************************************************************************************`);
@@ -808,6 +837,22 @@
         "replicate data": false
       });
       ii = dChannels + i * 5 - 3;
+      if (powerAveraging) {
+        // Swap in the minimum phase version of the RMS + phase average, at the vector average's current level plus its own gain.
+        const average = powerAverages[i];
+        await importImpulseResponse(measurements[i].title.replace("o", "power"), average.ir);
+        await postNext('Add SPL offset', ii + 1, {offset: await bandLevel(i) + average.gain - await bandLevel(ii + 1)});
+        await postNext('Minimum phase version', ii + 1, {
+          "include cal": false,
+          "append lf tail": false,
+          "append hf tail": false,
+          "frequency warping": false,
+          "replicate data": false
+        });
+        await postDelete(ii + 1);
+        await postDelete(ii);
+        await fetch_mREW(ii, 'PUT', {title: measurements[i].title.replace("o", "power-MP")});
+      }
       
       await postNext('Arithmetic', [ii, indexTC], {
         function: "A / B",
@@ -849,8 +894,11 @@
       if (k === indexSW) {continue;}
       const speakerFinal = dChannels + k * 5 + 1;
       const name = measurements[speakerFinal].title.slice(0,-5);
-      speakers[name] = await fetchFrequencyResponse(speakerFinal);
-      if (speakers[name].length !== sub.length || speakers[name][0][0] !== sub[0][0]) {throw new Error(`${measurements[speakerFinal].title} and the subwoofer have different frequency grids.`);}
+      // REW can start derived measurements a whole number of bins apart, so put each speaker on the sub's bins.
+      const speaker = await fetchFrequencyResponse(speakerFinal);
+      const step = sub[1][0] - sub[0][0], shift = (sub[0][0] - speaker[0][0]) / step;
+      if (Math.abs(speaker[1][0] - speaker[0][0] - step) > 1e-6 || Math.abs(shift - Math.round(shift)) > 0.01) {throw new Error(`${measurements[speakerFinal].title} and the subwoofer have different frequency grids.`);}
+      speakers[name] = sub.map((point, j) => speaker[Math.min(speaker.length - 1, Math.max(0, j + Math.round(shift)))]);
       speakerIndex[name] = k;
       peaks.push(parseFloat(measurements[speakerFinal].timeOfIRPeakSeconds));
     }
@@ -1006,7 +1054,7 @@
     const urlBlob = URL.createObjectURL(blob);
     var downloadLink = document.createElement("a");
     downloadLink.href = urlBlob;
-    downloadLink.download = getadyName(fileName, "_OneOptimized.ady");
+    downloadLink.download = getadyName(fileName, powerAveraging ? "_OneOptimizedPower.ady" : "_OneOptimized.ady");
     downloadLink.style.display = "none";
     downloadLink.style.display = "none";
     document.body.appendChild(downloadLink);

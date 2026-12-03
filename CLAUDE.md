@@ -63,6 +63,10 @@ The steps are not obvious from the function names:
   - `ii+3`: minimum-phase **filter**, titled `<commandId>`;
   - `ii+4`: the **final** predicted response, `<commandId>final`.
 
+  With the page's "power (RMS) average" option, `ii` is instead the minimum-phase version of the positions'
+  `Magn plus phase average`. `getVectorAverages` saved that average's impulse response before deleting the
+  positions. The swap preserves the slot layout, and the vector averages still provide all timing and levels.
+
   `dChannels + 1` is the target curve. Later code addresses these slots by arithmetic:
   - `updateADY` reads the filters at `dChannels + 5`, stepping by 5;
   - `calculateCrossovers` reads the finals at `dChannels + 5k + 1`.
@@ -112,6 +116,14 @@ REW behaviour the code depends on (verified on REW 5.40 Beta 152, API 0.9.9):
   - `/frequency-response` returns log spacing for smoothed data, so the code always requests
     `?smoothing=None` for linear spacing, using `startFreq` + `freqStep`.
   - Derived minimum-phase measurements use a 0.091553 Hz step; imported IRs use 0.366211 Hz.
+- **Imports and averages:**
+  - Imports run in the background (202), so the page waits for the measurement count to rise.
+  - A measurement imported from frequency-response data alone does not go through the filter arithmetic the
+    way one with an impulse response does. Always import impulse responses.
+  - Re-importing an exported impulse response keeps its shape but not its level (about −25 dB), so
+    re-level it.
+  - An average starts one frequency bin above its inputs.
+  - `RMS average` has no impulse response; `Magn plus phase average` (titled "RMS + phase average") has one.
 - **Other quirks:**
   - The house-curve POST body is a plain JSON string path.
   - `/import/impulse-response` needs an **absolute** path.
