@@ -838,23 +838,31 @@
       // Cross corr align moved each speaker's final into time alignment with the sub's, which stays put.
       const sub = await fetchFrequencyResponse(indexSWf);
       const fixedValues = [40, 60, 80, 90, 100, 110, 120, 150];
-      let k=1;
-      for (let i = (end + 1); i <= (end + dChannels - 1); i++) {
-        if (k === indexSW) {k++;}
+      const losses = {}, speakerIndex = {};
+      for (let k = 1; k <= dChannels; k++) {
+        if (k === indexSW) {continue;}
         const speakerFinal = dChannels + k * 5 + 1;
+        const name = measurements[speakerFinal].title.slice(0,-5);
         const speaker = await fetchFrequencyResponse(speakerFinal);
         if (speaker.length !== sub.length || speaker[0][0] !== sub[0][0]) {throw new Error(`${measurements[speakerFinal].title} and the subwoofer have different frequency grids.`);}
-        const losses = fixedValues.map(fc => crossoverLoss(sub, speaker, fc));
+        losses[name] = fixedValues.map(fc => crossoverLoss(sub, speaker, fc));
+        speakerIndex[name] = k;
+        console.log(`${name} summation loss with the subwoofer: ${fixedValues.map((fc, n) => `${fc}Hz ${losses[name][n].toFixed(2)}dB`).join(', ')}`);
+      }
+      // The AVR runs a left/right pair (FL/FR, SLA/SRA, TFL/TFR...) at one crossover, so choose it for both speakers together.
+      const partnerOf = name => /L/.test(name) ? name.replace(/L([^L]*)$/, 'R$1') : name.replace(/R([^R]*)$/, 'L$1');
+      for (const name in losses) {
+        const pair = partnerOf(name) !== name && losses[partnerOf(name)] ? [name, partnerOf(name)] : [name];
+        const pairLoss = fixedValues.map((fc, n) => pair.reduce((sum, member) => sum + losses[member][n], 0) / pair.length);
         // Within 0.1 dB of the least loss, measurement noise decides: prefer the candidate nearest the THX 80 Hz default.
-        const minLoss = Math.min(...losses);
-        const best = losses.map((loss, n) => n).filter(n => losses[n] <= minLoss + 0.1)
-          .sort((a, b) => Math.abs(fixedValues[a] - 80) - Math.abs(fixedValues[b] - 80) || losses[a] - losses[b])[0];
-        console.log(`${measurements[speakerFinal].title.slice(0,-5)} summation loss with the subwoofer: ${fixedValues.map((fc, n) => `${fc}Hz ${losses[n].toFixed(2)}dB`).join(', ')} => crossover ${fixedValues[best]}Hz`);
-        customCrossover[k] = String(fixedValues[best]).slice(0, 2); // .ady encodes 100-150 Hz as "10".."15"
-        k++;
+        const minLoss = Math.min(...pairLoss);
+        const best = pairLoss.map((loss, n) => n).filter(n => pairLoss[n] <= minLoss + 0.1)
+          .sort((a, b) => Math.abs(fixedValues[a] - 80) - Math.abs(fixedValues[b] - 80) || pairLoss[a] - pairLoss[b])[0];
+        if (pair.length === 2 && name < pair[1]) {console.log(`${pair.join(' & ')} average summation loss: ${fixedValues.map((fc, n) => `${fc}Hz ${pairLoss[n].toFixed(2)}dB`).join(', ')} => crossover ${fixedValues[best]}Hz`);}
+        if (pair.length === 1) {console.log(`${name} => crossover ${fixedValues[best]}Hz`);}
+        customCrossover[speakerIndex[name]] = String(fixedValues[best]).slice(0, 2); // .ady encodes 100-150 Hz as "10".."15"
       }
       console.info(`Done!`);
-      console.info(`Speaker pairs with different crossover frequencies will be synched at the 'lower one' of the two in the AV Receiver.`);
       console.info(`This algorithm will NOT assign any speaker as 'Full Range' to keep the overall bass response under subwoofer control.`);
       console.info(`Feel free to experiment with system bass response by switching some or all of your truly full range speakers to "Large".`);
       console.info(`Increasing crossover frequencies 'may' lead to audible improvements due to decreased loads on the AVR and the speakers.`);
