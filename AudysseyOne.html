@@ -174,7 +174,7 @@
         for (let i = dChannels - 1; i < Object.keys(jsonData.detectedChannels).length; i++) {
                 const delayAdjustment = parseFloat(jsonData.detectedChannels[i].delayAdjustment);
                 const trimAdjustment = parseFloat(jsonData.detectedChannels[i].trimAdjustment);
-                if (delayAdjustment > subtrueMaxDelay) {subtrueMaxDelay = delayAdjustment;}
+                if (-delayAdjustment > subtrueMaxDelay) {subtrueMaxDelay = -delayAdjustment;} // the sub that ends up farthest beyond SW1
                 if (trimAdjustment < subtrueMaxTrim) {subtrueMaxTrim = trimAdjustment;}
               }
     }
@@ -923,7 +923,8 @@
     }
     for (let channel of jsonData.detectedChannels) {
       if (channel.commandId.startsWith("SW")) {
-        let customDistanceValue = parseFloat(customDistance[indexSW]) + parseFloat(channel.delayAdjustment);
+        // A1 Evo and Nexus, by the same author, subtract delayAdjustment; this follows them (not yet confirmed on hardware).
+        let customDistanceValue = parseFloat(customDistance[indexSW]) - parseFloat(channel.delayAdjustment);
         // The AVR takes -12..+12 dB in 0.5 dB steps, and each sub's own trim is added after the clamp in alignLevels.
         const rawLevel = parseFloat(customLevel[indexSW]) + parseFloat(channel.trimAdjustment);
         const customLevelValue = Math.max(-12, Math.min(12, Math.round(rawLevel * 2) / 2));

@@ -211,12 +211,14 @@ The value is a **string token**, not a number:
   separately [WE].
 - `customLevel` for a sub is −12 to +12 dB, the same as for speakers. The receiver's own sub level is
   also ±12 dB: `PSSWL` 380–620 means −12 to +12 dB in 0.1 dB units [AVR].
-- RB and AudysseyOne both:
-  - derive the sub trim floor as `-(12 + min(trimAdjustment)) / 2`;
-  - derive the sub delay headroom as `6.0 - max(delayAdjustment)` metres.
+- RB and AudysseyOne both derive the sub trim floor as `-(12 + min(trimAdjustment)) / 2`.
+- The sign of `delayAdjustment` is unconfirmed. AudysseyOne now subtracts it from the sub's distance,
+  as A1 Evo ([MJ](https://github.com/navid0308/A1Evo_MJ_Custom)) and
+  [Nexus](https://github.com/BRNKR/audyssey_one) do, so its sub delay headroom is `6.0 - max(-delayAdjustment)` metres. RB
+  used `6.0 - max(delayAdjustment)`, which matches adding it.
 - When it writes a sub, AudysseyOne:
   - folds that sub's `trimAdjustment` into `customLevel`;
-  - folds its `delayAdjustment` into `customDistance`;
+  - subtracts its `delayAdjustment` from `customDistance`;
   - then zeroes both adjustments (`"0.0"`).
 
 ## Distance and speed of sound
