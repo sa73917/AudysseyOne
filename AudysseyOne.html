@@ -108,7 +108,7 @@
 <script>
 // **************************** version 1.1 18 MAR 2024 - 21:25 CET ************************************
   let adyContents; let fileName;
-  let dChannels; let subtrueMaxDelay;let subtrueMaxTrim;
+  let dChannels; let subDelayAdjustments; let subtrueMaxTrim;
   let indexSW; let cDist;
   let sOs;
   let delay = 200; //increase this value if your machine is slow and needs more time to process operations
@@ -168,17 +168,17 @@
       const directional = jsonData.subwooferMode === "Directional" ? ' Subwoofer Mode is "Directional", which measures each subwoofer separately; calibrate in "Standard" mode instead.' : '';
       throw new Error(`The .ady file has separate measurements for ${measuredSubs.map(channel => channel.commandId).join(', ')}, but AudysseyOne can only optimize one combined subwoofer measurement (SW1).${directional}`);
     }
-    subtrueMaxDelay = 0.0;
     subtrueMaxTrim = 0.0;
+    // Each sub's distance is SW1's minus its delayAdjustment (see updateADY), so the sub search keeps all of them in range.
+    subDelayAdjustments = [0];
     if (nSubs > 1) {
         for (let i = dChannels - 1; i < Object.keys(jsonData.detectedChannels).length; i++) {
                 const delayAdjustment = parseFloat(jsonData.detectedChannels[i].delayAdjustment);
                 const trimAdjustment = parseFloat(jsonData.detectedChannels[i].trimAdjustment);
-                if (-delayAdjustment > subtrueMaxDelay) {subtrueMaxDelay = -delayAdjustment;} // the sub that ends up farthest beyond SW1
+                subDelayAdjustments.push(delayAdjustment);
                 if (trimAdjustment < subtrueMaxTrim) {subtrueMaxTrim = trimAdjustment;}
               }
     }
-    subtrueMaxDelay = 6.0 - subtrueMaxDelay;
     subtrueMaxTrim = -(12.0 + subtrueMaxTrim) / 2;
   }
   async function setReferenceDistance(jsonData) {
@@ -502,24 +502,78 @@
     for (let j = 0; j < view.byteLength / 4; j++) {points.push([fr.startFreq + j * fr.freqStep, view.getFloat32(j * 4), phase.getFloat32(j * 4)]);}
     return points; // [Hz, dB, phase in degrees]
   }
-  function crossoverLoss(sub, speaker, fc) {
-    // dB lost to cancellation when the AVR crosses sub and speaker over at fc, averaged per octave over fc/2..2fc.
+  function crossoverTerms(sub, speaker, fc) {
+    // Points every 1/96 octave from fc/2 to 2fc as [sub low-pass re, im, speaker high-pass re, im, |low-pass| + |high-pass|, f].
+    // Log spacing makes a plain mean a per-octave average and keeps the sub search fast.
     // AVR bass management model: 4th-order Linkwitz-Riley low-pass on the sub, 2nd-order Butterworth high-pass on the speaker.
     const cmul = (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
     const cdiv = (a, b) => {const d = b[0] * b[0] + b[1] * b[1]; return [(a[0] * b[0] + a[1] * b[1]) / d, (a[1] * b[0] - a[0] * b[1]) / d];};
     const polar = (dB, deg) => {const m = 10 ** (dB / 20), r = deg * Math.PI / 180; return [m * Math.cos(r), m * Math.sin(r)];};
-    let loss = 0, weight = 0;
-    for (let j = 0; j < sub.length; j++) {
+    const terms = [];
+    const step = sub[1][0] - sub[0][0];
+    for (let k = 0; k <= 192; k++) {
+      const j = Math.round((fc / 2 * 2 ** (k / 96) - sub[0][0]) / step);
+      if (j < 0 || j >= sub.length) {continue;}
       const f = sub[j][0], x = f / fc;
-      if (f < fc / 2) {continue;}
-      if (f > fc * 2) {break;}
       const butterworth = [1 - x * x, Math.SQRT2 * x];
       const lp = cmul(polar(sub[j][1], sub[j][2]), cdiv([1, 0], cmul(butterworth, butterworth)));
       const hp = cmul(polar(speaker[j][1], speaker[j][2]), cdiv([-x * x, 0], butterworth));
-      loss += 20 * Math.log10((Math.hypot(...lp) + Math.hypot(...hp)) / Math.hypot(lp[0] + hp[0], lp[1] + hp[1])) / f;
-      weight += 1 / f;
+      terms.push([lp[0], lp[1], hp[0], hp[1], Math.hypot(...lp) + Math.hypot(...hp), f]);
     }
-    return loss / weight;
+    return terms;
+  }
+  function crossoverLoss(terms, delaySeconds = 0, polarity = 1) {
+    // dB lost to cancellation at one crossover, averaged per octave over fc/2..2fc.
+    // delaySeconds delays the sub's arrival (a shorter sub distance) and polarity -1 inverts it.
+    let loss = 0;
+    for (const [lpRe, lpIm, hpRe, hpIm, magnitudes, f] of terms) {
+      const angle = -2 * Math.PI * f * delaySeconds, c = polarity * Math.cos(angle), s = polarity * Math.sin(angle);
+      const re = lpRe * c - lpIm * s + hpRe, im = lpRe * s + lpIm * c + hpIm;
+      loss += 10 * Math.log10(magnitudes * magnitudes / (re * re + im * im));
+    }
+    return loss / terms.length;
+  }
+  const crossoverCandidates = [40, 60, 80, 90, 100, 110, 120, 150];
+  // The AVR runs a left/right pair (FL/FR, SLA/SRA, TFL/TFR...) at one crossover, so pairs are scored together.
+  const partnerOf = name => /L/.test(name) ? name.replace(/L([^L]*)$/, 'R$1') : name.replace(/R([^R]*)$/, 'L$1');
+  // How much each speaker counts when one sub delay has to suit them all: fronts most, heights least.
+  const speakerWeight = name => ['FL', 'FR', 'C'].includes(name) ? 1 : /^(T|FH|RH|SH|FD|SD|BD|CH)/.test(name) ? 0.25 : 0.5;
+  function pickCrossover(losses) {
+    // Within 0.1 dB of the least loss, measurement noise decides: prefer the candidate nearest the THX 80 Hz default.
+    const minLoss = Math.min(...losses);
+    return losses.map((loss, n) => n).filter(n => losses[n] <= minLoss + 0.1)
+      .sort((a, b) => Math.abs(crossoverCandidates[a] - 80) - Math.abs(crossoverCandidates[b] - 80) || losses[a] - losses[b])[0];
+  }
+  function searchSubAlignment(sub, speakers, offsets, peakOffset) {
+    // Exhaustive search over the sub distance offsets (m) and polarity. Each result scores the weighted average summation loss
+    // over all speakers, with each speaker or pair at its own best crossover for that alignment.
+    const paired = name => partnerOf(name) !== name && partnerOf(name) in speakers;
+    const groups = Object.keys(speakers).filter(name => !paired(name) || name < partnerOf(name))
+      .map(name => paired(name) ? [name, partnerOf(name)] : [name]);
+    const terms = {};
+    for (const name in speakers) {terms[name] = crossoverCandidates.map(fc => crossoverTerms(sub, speakers[name], fc));}
+    const totalWeight = groups.flat().reduce((sum, name) => sum + speakerWeight(name), 0);
+    const results = [];
+    for (const offset of offsets) {
+      for (const polarity of [1, -1]) {
+        let score = 0;
+        const crossovers = {}, losses = {};
+        for (const group of groups) {
+          // A longer sub distance makes the AVR delay the sub less, so it arrives earlier.
+          const groupLoss = crossoverCandidates.map((fc, n) => group.reduce((sum, name) => sum + crossoverLoss(terms[name][n], -offset / sOs, polarity), 0) / group.length);
+          const best = pickCrossover(groupLoss);
+          group.forEach(name => {crossovers[name] = crossoverCandidates[best];});
+          losses[group.join(' & ')] = groupLoss;
+          score += groupLoss[best] * group.reduce((sum, name) => sum + speakerWeight(name), 0);
+        }
+        results.push({offset, polarity, score: score / totalWeight, crossovers, losses});
+      }
+    }
+    // Within 0.1 dB of the best, keep normal polarity, then the offset nearest the one that lines up the impulse peaks.
+    const best = Math.min(...results.map(result => result.score));
+    results.sort((a, b) => (a.score > best + 0.1) - (b.score > best + 0.1) || b.polarity - a.polarity ||
+      Math.abs(a.offset - peakOffset) - Math.abs(b.offset - peakOffset));
+    return results;
   }
   async function setBlocking(enabled) {
     const response = await fetch(`${rewUrl}/application/blocking`, {
@@ -540,7 +594,7 @@
     const mCount = Object.keys(measurements).length
     if (mCount === 0) {throw new Error('REW has no measurements, please import the extracted measurements zip first.');}
     const rewCommands = {
-      'measurements/process-commands': ['Cross corr align', 'Vector average', 'Align SPL', 'Remove IR delays', 'Align IR start', 'Arithmetic'],
+      'measurements/process-commands': ['Cross corr align', 'Vector average', 'Align SPL', 'Arithmetic'],
       'measurements/eq/commands': ['Calculate target level', 'Generate target measurement'],
       'measurements/1/commands': ['Add SPL offset', 'Smooth', 'Minimum phase version']
     };
@@ -549,8 +603,8 @@
       const missing = needed.filter(command => !available.includes(command));
       if (missing.length) {throw new Error(`This REW version does not offer the command(s): ${missing.join(', ')}.`);}
     }
-    // Peak count: originals plus their averages, or 7 per channel once filters and crossovers exist.
-    const needed = Math.max(mCount + dChannels, dChannels * 7);
+    // Peak count: originals plus their averages, or the averages, target and 5 per channel once filters exist.
+    const needed = Math.max(mCount + dChannels, dChannels * 6 + 1);
     const maxMeasurements = await (await fetch(`${baseUrl}/max-measurements`)).json();
     if (maxMeasurements < needed) {
       throw new Error(`REW allows ${maxMeasurements} measurements but this optimization needs ${needed}. Raise "Maximum measurements" in REW Preferences and restart REW.`);
@@ -703,62 +757,13 @@
   console.info('Deriving optimal speaker distances with advanced cross-correlation analysis...');
   let customDistance = new Array(dChannels + 1).fill(0);
   let mSec = {};
-  let minSec = Infinity; // earliest cross-correlation offset of any channel
   const indices = Array.from({ length: dChannels }, (_, index) => index + 1);
   const mDelay = await postNext('Cross corr align', indices);
   const measurements = await fetch_mREW();
   for (let i = 1; i <= dChannels; i++) {
     mSec[i] = parseFloat(mDelay.results[i][`Adjustment (seconds)`]);
     customDistance[i] = Number((cDist + (mSec[i] * sOs)).toFixed(2));
-    if (mSec[i] < minSec) {
-      minSec = mSec[i];
-    }
     console.log(`${measurements[i].title.slice(0, -1)}: ${customDistance[i]}m`);
-  }
-  let minChk_val = (parseFloat(mSec[indexSW]) - minSec - mSec[1]) * sOs;
-  let minChk = Number(minChk_val.toFixed(2));
-  let finDist_val = cDist + minSec * sOs + minChk;
-  customDistance[indexSW] = Number(finDist_val.toFixed(2));
-  if (minChk <= subtrueMaxDelay) {
-    console.info(`Subwoofer distance is 'optimally' set @ ${customDistance[indexSW]}m and is 'safely' within the AV Receiver's speaker spacing limits.`);
-  } else {
-    console.warn(`Calculated optimal subwoofer distance of ${customDistance[indexSW]}m exceeds AV Receiver's max. speaker spacing limit [${minChk}m vs ${subtrueMaxDelay.toFixed(2)}m]!`);
-    console.info('Attempting to re-align the sub...');
-    await postNext('Remove IR delays', [1, indexSW]);
-    await postNext('Remove IR delays', [1, indexSW]);
-    await postNext('Remove IR delays', [1, indexSW]);
-    const resultC = await fetch_mREW(1);
-    const resultSW = await fetch_mREW(indexSW);
-    mSec[1] = parseFloat(resultC.cumulativeIRShiftSeconds);
-    mSec[indexSW] = parseFloat(resultSW.cumulativeIRShiftSeconds);
-    minChk_val = (parseFloat(mSec[indexSW]) - minSec - mSec[1]) * sOs;
-    minChk = Number(minChk_val.toFixed(2));
-    finDist_val = cDist + minSec * sOs + minChk;
-    customDistance[indexSW] = Number(finDist_val.toFixed(2));
-    if (minChk <= subtrueMaxDelay) {
-      console.info(`Subwoofer distance is re-set to ${customDistance[indexSW]}m and is now within receiver speaker spacing limits [${minChk}m vs ${subtrueMaxDelay.toFixed(2)}m].`);
-    } else {
-      console.warn(`Recalculated subwoofer distance of ${customDistance[indexSW]}m still exceeds AV Receiver's max. speaker spacing limit [${minChk}m vs ${subtrueMaxDelay.toFixed(2)}m]!`);
-      console.info('Attempting to re-align the sub...');
-      await postNext('Align IR start', [1, indexSW]);
-      await postNext('Align IR start', [1, indexSW]);
-      const resultC = await fetch_mREW(1);
-      const resultSW = await fetch_mREW(indexSW);
-      mSec[1] = parseFloat(resultC.cumulativeIRShiftSeconds);
-      mSec[indexSW] = parseFloat(resultSW.cumulativeIRShiftSeconds);
-      minChk_val = (parseFloat(mSec[indexSW]) - minSec - mSec[1]) * sOs;
-      minChk = Number(minChk_val.toFixed(2));
-      finDist_val = cDist + minSec * sOs + minChk;
-      customDistance[indexSW] = Number(finDist_val.toFixed(2));
-      if (minChk <= subtrueMaxDelay) {
-        console.info(`Subwoofer distance is again re-set to ${customDistance[indexSW]}m and is finally within the receiver speaker spacing limits [${minChk}m vs ${subtrueMaxDelay.toFixed(2)}m].`);
-      } else {
-        console.warn(`Recalculated subwoofer distance of ${customDistance[indexSW]}m still exceeds AV Receiver's max. speaker spacing limit [${minChk}m vs ${subtrueMaxDelay.toFixed(2)}m]!`);
-        customDistance[indexSW] = Number((subtrueMaxDelay + cDist + minSec * sOs).toFixed(2));
-        console.info(`Setting subwoofer distance 'suboptimally' to ${customDistance[indexSW]}m (max. allowed).`);
-        console.warn("Please ensure to inspect your setup thoroughly to identify the root cause of the significant delay!")
-      }
-    }
   }
   console.info(`************************************************************************************************************************`);
   return customDistance;
@@ -816,57 +821,61 @@
     console.log(`Done!`);
     console.info(`************************************************************************************************************************`);
   }
-  async function calculateCrossovers() {
-    console.info(`Pinpointing crossover frequencies for each speaker...`);
+  async function calculateCrossovers(customDistance) {
+    console.info(`Searching for the subwoofer distance, polarity and crossovers that sum best with every speaker...`);
     let customCrossover = new Array(dChannels + 1).fill(0);
-    let newMeasurements;
-    delay *= 3.0;
-    const level = averageLvl;
     const measurements = await fetch_mREW();
     const indexSWf = dChannels + indexSW * 5 + 1;
-    const start = dChannels + 6;
-    const end = dChannels * 6 + 1;
-    for (let i = start; i <= end; i += 5) {
-      if (i === indexSWf) {continue;}
-      await postNext('Cross corr align', [indexSWf, i]);
-      await postNext('Vector average', [indexSWf, i]);
-      const newTitle = measurements[i].title.slice(0,-5) + "xo";
-      newMeasurements = await fetch_mREW();
-      const newIndex = Object.keys(newMeasurements).length;
-      await fetch_mREW(newIndex, 'PUT', {title: newTitle});
-        }
-      // Cross corr align moved each speaker's final into time alignment with the sub's, which stays put.
-      const sub = await fetchFrequencyResponse(indexSWf);
-      const fixedValues = [40, 60, 80, 90, 100, 110, 120, 150];
-      const losses = {}, speakerIndex = {};
-      for (let k = 1; k <= dChannels; k++) {
-        if (k === indexSW) {continue;}
-        const speakerFinal = dChannels + k * 5 + 1;
-        const name = measurements[speakerFinal].title.slice(0,-5);
-        const speaker = await fetchFrequencyResponse(speakerFinal);
-        if (speaker.length !== sub.length || speaker[0][0] !== sub[0][0]) {throw new Error(`${measurements[speakerFinal].title} and the subwoofer have different frequency grids.`);}
-        losses[name] = fixedValues.map(fc => crossoverLoss(sub, speaker, fc));
-        speakerIndex[name] = k;
-        console.log(`${name} summation loss with the subwoofer: ${fixedValues.map((fc, n) => `${fc}Hz ${losses[name][n].toFixed(2)}dB`).join(', ')}`);
-      }
-      // The AVR runs a left/right pair (FL/FR, SLA/SRA, TFL/TFR...) at one crossover, so choose it for both speakers together.
-      const partnerOf = name => /L/.test(name) ? name.replace(/L([^L]*)$/, 'R$1') : name.replace(/R([^R]*)$/, 'L$1');
-      for (const name in losses) {
-        const pair = partnerOf(name) !== name && losses[partnerOf(name)] ? [name, partnerOf(name)] : [name];
-        const pairLoss = fixedValues.map((fc, n) => pair.reduce((sum, member) => sum + losses[member][n], 0) / pair.length);
-        // Within 0.1 dB of the least loss, measurement noise decides: prefer the candidate nearest the THX 80 Hz default.
-        const minLoss = Math.min(...pairLoss);
-        const best = pairLoss.map((loss, n) => n).filter(n => pairLoss[n] <= minLoss + 0.1)
-          .sort((a, b) => Math.abs(fixedValues[a] - 80) - Math.abs(fixedValues[b] - 80) || pairLoss[a] - pairLoss[b])[0];
-        if (pair.length === 2 && name < pair[1]) {console.log(`${pair.join(' & ')} average summation loss: ${fixedValues.map((fc, n) => `${fc}Hz ${pairLoss[n].toFixed(2)}dB`).join(', ')} => crossover ${fixedValues[best]}Hz`);}
-        if (pair.length === 1) {console.log(`${name} => crossover ${fixedValues[best]}Hz`);}
-        customCrossover[speakerIndex[name]] = String(fixedValues[best]).slice(0, 2); // .ady encodes 100-150 Hz as "10".."15"
-      }
+    // The finals carry the AVR's playback timing: every channel, the sub included, sits at its cross-correlation distance.
+    const sub = await fetchFrequencyResponse(indexSWf);
+    const speakers = {}, speakerIndex = {}, peaks = [];
+    for (let k = 1; k <= dChannels; k++) {
+      if (k === indexSW) {continue;}
+      const speakerFinal = dChannels + k * 5 + 1;
+      const name = measurements[speakerFinal].title.slice(0,-5);
+      speakers[name] = await fetchFrequencyResponse(speakerFinal);
+      if (speakers[name].length !== sub.length || speakers[name][0][0] !== sub[0][0]) {throw new Error(`${measurements[speakerFinal].title} and the subwoofer have different frequency grids.`);}
+      speakerIndex[name] = k;
+      peaks.push(parseFloat(measurements[speakerFinal].timeOfIRPeakSeconds));
+    }
+    // Search 12 ms before to 6 ms after the delay that lines the sub's impulse peak up with the speakers', as A1 Evo does.
+    peaks.sort((a, b) => a - b);
+    const peakDelay = peaks[Math.floor(peaks.length / 2)] - parseFloat(measurements[indexSWf].timeOfIRPeakSeconds);
+    const peakOffset = Number((-peakDelay * sOs).toFixed(2));
+    const speakerDistances = Object.values(speakerIndex).map(k => customDistance[k]);
+    const allowed = offset => {
+      // Every sub's distance (SW1's minus its delayAdjustment) must stay in 0..18 m and within 6 m of every other channel.
+      const all = speakerDistances.concat(subDelayAdjustments.map(adjustment => customDistance[indexSW] + offset - adjustment));
+      return Math.min(...all) >= 0 && Math.max(...all) <= 18 && Math.max(...all) - Math.min(...all) <= 6;
+    };
+    const window = [];
+    for (let n = Math.round((peakDelay - 0.012) * sOs * 100); n <= Math.round((peakDelay + 0.006) * sOs * 100); n++) {window.push(-n / 100);}
+    let offsets = window.filter(allowed);
+    if (offsets.length === 0) {
+      console.warn(`No subwoofer distance in the search window keeps every channel within the AVR's distance limits; searching the whole window and leaving the limits to the final clamp.`);
+      offsets = window;
+    }
+    const results = searchSubAlignment(sub, speakers, offsets, peakOffset);
+    const baseline = results.find(result => result.offset === 0 && result.polarity === 1) || searchSubAlignment(sub, speakers, [0], 0)[0];
+    console.log(`Searched ${offsets.length} subwoofer distances (${Math.min(...offsets).toFixed(2)}m to ${Math.max(...offsets).toFixed(2)}m from the cross-correlation distance) at both polarities.`);
+    console.log(`Cross-correlation alignment: weighted average summation loss ${baseline.score.toFixed(2)}dB.`);
+    results.slice(0, 5).forEach((result, n) => console.log(`#${n + 1}: sub distance ${result.offset >= 0 ? '+' : ''}${result.offset.toFixed(2)}m, polarity ${result.polarity > 0 ? 'normal' : 'inverted'}, loss ${result.score.toFixed(2)}dB`));
+    const best = results[0];
+    for (const group in best.losses) {
+      console.log(`${group} summation loss with the subwoofer: ${crossoverCandidates.map((fc, n) => `${fc}Hz ${best.losses[group][n].toFixed(2)}dB`).join(', ')} => crossover ${best.crossovers[group.split(' & ')[0]]}Hz`);
+    }
+    for (const name in best.crossovers) {
+      customCrossover[speakerIndex[name]] = String(best.crossovers[name]).slice(0, 2); // .ady encodes 100-150 Hz as "10".."15"
+    }
+    customDistance[indexSW] = Number((customDistance[indexSW] + best.offset).toFixed(2));
+    console.log(`Subwoofer distance: ${customDistance[indexSW]}m (${best.offset >= 0 ? '+' : ''}${best.offset.toFixed(2)}m).`);
+    if (best.polarity < 0) {
+      console.warn(`The subwoofer sums best with its polarity inverted: set the polarity switch or phase control on the subwoofer itself to 180 degrees (the AVR has no setting for it).`);
+    }
       console.info(`Done!`);
       console.info(`This algorithm will NOT assign any speaker as 'Full Range' to keep the overall bass response under subwoofer control.`);
       console.info(`Feel free to experiment with system bass response by switching some or all of your truly full range speakers to "Large".`);
       console.info(`Increasing crossover frequencies 'may' lead to audible improvements due to decreased loads on the AVR and the speakers.`);
-      console.info(`Determined XO frequencies will work best with properly aligned subwoofers. Make all efforts to decrease SW delays.`);
       console.info(`************************************************************************************************************************`);
     return customCrossover;  
   }
@@ -969,9 +978,9 @@
     }
     const cleanUp = await fetch_mREW();
     delay *= 0.4;
-    for (let i = dChannels * 7; i > dChannels + 1; i --){
+    for (let i = dChannels * 6 + 1; i > dChannels + 1; i --){
       const iDelete = cleanUp[i].title;
-      if (iDelete.includes("-MP") || iDelete.includes("1/A") || iDelete.includes("over") || iDelete.includes("xo")) {
+      if (iDelete.includes("-MP") || iDelete.includes("1/A") || iDelete.includes("over")) {
         await postDelete(i);
         await new Promise(resolve => setTimeout(resolve, delay * 1.15));
       }
@@ -1005,7 +1014,7 @@
       const customLevel = await alignLevels();
       const customDistance = await alignDelays();
       await generateFilters();
-      const customCrossover = await calculateCrossovers();
+      const customCrossover = await calculateCrossovers(customDistance);
       await updateADY(customLevel, customDistance, customCrossover);
       console.info(`************************************************************************************************************************`);
       console.log("'Audyssey One' optimization is completed with SUCCESS!");

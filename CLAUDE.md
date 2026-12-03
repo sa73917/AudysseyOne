@@ -52,8 +52,9 @@ The steps are not obvious from the function names:
 - **`getVectorAverages`** cross-correlation aligns and vector-averages each channel's mic positions, then
   deletes the originals. Afterwards REW holds averages 1..`dChannels`, titled `<commandId>o`.
 - **`cDist`** is the distance of the channel at REW measurement 1. `Cross corr align` keeps the first
-  measurement fixed and shifts the others, so in `alignDelays` every distance is
+  measurement fixed and shifts the others, so in `alignDelays` every distance, the sub's included, is
   `cDist + offset × sOs`. `sOs` is 343 m/s, or 300 m/s for the models in `checkModelSpeedOfSound`.
+  The sub's distance is final only after `calculateCrossovers`.
 - **`generateFilters`** creates five measurements per channel `i`, starting at
   `ii = dChannels + 5i − 3`:
   - `ii`: minimum phase;
@@ -67,11 +68,19 @@ The steps are not obvious from the function names:
   - `calculateCrossovers` reads the finals at `dChannels + 5k + 1`.
 
   **Any change that adds or removes a REW measurement shifts these indices.**
-- **`calculateCrossovers`** picks each speaker's crossover by simulating summation with the sub. It uses
-  `crossoverLoss`, which assumes a THX-style 4th-order Linkwitz-Riley low-pass on the sub and a 2nd-order
-  Butterworth high-pass on the speaker. Candidates within 0.1 dB of the least loss are decided in favour of
-  80 Hz. It writes `.ady` crossover tokens, where 100–150 Hz become `"10"`…`"15"`. It also creates `…xo`
-  averages that exist only to keep the index layout and the clean-up unchanged.
+- **`calculateCrossovers`** (`searchSubAlignment`) chooses the sub's distance, its polarity and every
+  crossover together. The finals carry the receiver's playback timing, so it needs no REW processing.
+  - It simulates summation with `crossoverTerms`/`crossoverLoss`: a THX-style 4th-order Linkwitz-Riley
+    low-pass on the sub and a 2nd-order Butterworth high-pass on the speaker, sampled every 1/96 octave over
+    fc/2..2fc.
+  - It tries every 0.01 m sub offset from 12 ms before to 6 ms after the impulse-peak alignment, at both
+    polarities. It keeps only offsets that hold every sub within 0..18 m and the 6 m spread.
+  - The score is the weighted mean loss: FL, FR and C count 1, heights 0.25 and the rest 0.5. Each
+    left/right pair shares one crossover.
+  - Within 0.1 dB it prefers normal polarity, then the offset nearest the peak alignment. For crossovers it
+    prefers 80 Hz within 0.1 dB.
+  - An inverted result only logs advice: Denon/Marantz have no sub polarity setting.
+  - It writes `.ady` crossover tokens, where 100–150 Hz become `"10"`…`"15"`.
 - **`updateADY`** does the following:
   - replaces every `responseData` IR with a unit impulse;
   - writes the REW filters as `customTargetCurvePoints`: subs below 250 Hz; speakers below 300 Hz plus
