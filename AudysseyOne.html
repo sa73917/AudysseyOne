@@ -996,6 +996,8 @@
     document.body.appendChild(downloadLink);
     downloadLink.click();
     document.body.removeChild(downloadLink);
+    // The anti-HFR1 points cancel the Reference curve's treble roll-off, so Flat, which has no roll-off to cancel, boosts the treble instead.
+    console.warn(`Use Audyssey 'Reference' mode with this file: 'Flat' mode adds about +7 dB at 20 kHz.`);
   }
   async function optimizerOCA() {
     const startDelay = delay; // the steps below scale delay, so restore it for the next run
