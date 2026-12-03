@@ -66,8 +66,8 @@ When the sources disagree, this document says so rather than picking one.
 | `referenceCurveFilter` | object | | The filter Audyssey calculated for the Reference curve (see below). |
 | `flatCurveFilter` | object | — | The same shape, for the Flat curve [WE]. Absent in APP. |
 | `channelReport` | object | | What the calibration detected (see below). |
-| `trimAdjustment` | numeric string | `"0.0"` | dB. On subwoofers it is the per-output trim that Audyssey applied (see [Subwoofers](#subwoofers)). |
-| `delayAdjustment` | numeric string | `"0.0"` | Metres. On subwoofers it is the per-output delay that Audyssey applied (see [Subwoofers](#subwoofers)). |
+| `trimAdjustment` | numeric string | `"0.0"` | dB, added to the level. On subwoofers it is the per-output trim that Audyssey applied (see [Subwoofers](#subwoofers)). |
+| `delayAdjustment` | numeric string | `"0.0"` | Metres, subtracted from the distance. On subwoofers it is the per-output delay that Audyssey applied (see [Subwoofers](#subwoofers)). |
 | `midrangeCompensation` | bool | `true` | Audyssey's 1–2 kHz dip ("midrange compensation"). AudysseyOne sets it to `false`. |
 | `frequencyRangeRolloff` | number | `20000.0` | Upper frequency limit of the correction, in Hz, from 20 to 20000. The app resets an out-of-range value to 20000 [WE]. AudysseyOne writes 20000 for speakers and 250 for subwoofers. The AVR document's example value of `80` is illustrative only. |
 | `customTargetCurvePoints` | string[] | `[]` | User target curve points (see below). |
@@ -212,10 +212,17 @@ The value is a **string token**, not a number:
 - `customLevel` for a sub is −12 to +12 dB, the same as for speakers. The receiver's own sub level is
   also ±12 dB: `PSSWL` 380–620 means −12 to +12 dB in 0.1 dB units [AVR].
 - RB and AudysseyOne both derive the sub trim floor as `-(12 + min(trimAdjustment)) / 2`.
-- The sign of `delayAdjustment` is unconfirmed. AudysseyOne now subtracts it from the sub's distance,
-  as A1 Evo ([MJ](https://github.com/navid0308/A1Evo_MJ_Custom)) and
-  [Nexus](https://github.com/BRNKR/audyssey_one) do, so its sub delay headroom is `6.0 - max(-delayAdjustment)` metres. RB
-  used `6.0 - max(delayAdjustment)`, which matches adding it.
+- **`delayAdjustment` is subtracted and `trimAdjustment` added.** This is the best evidence so far, but it
+  is not yet confirmed on a sub.
+  - [denon-multeq-tools](https://github.com/philippderdiedas/denon-multeq-tools) (WTFPL) reproduces the
+    MultEQ Editor app's upload. Its `meq_protocol.app_distance` sends `ms × 0.3443 − delayAdjustment` metres,
+    clamped to 0..18 m and rounded to 1 cm. Its `app_level` sends `trim + trimAdjustment`, rounded to 0.5 dB
+    and clamped to ±12 dB.
+  - That tool was checked only on an XT receiver with no sub, so the sign for subs is inferred.
+  - A1 Evo ([MJ](https://github.com/navid0308/A1Evo_MJ_Custom)) and [Nexus](https://github.com/BRNKR/audyssey_one)
+    also subtract `delayAdjustment`. RB's `6.0 - max(delayAdjustment)` headroom matches adding it.
+  - AudysseyOne subtracts it. Its sub search keeps every sub's resulting distance within 0..18 m and the
+    6 m spread.
 - When it writes a sub, AudysseyOne:
   - folds that sub's `trimAdjustment` into `customLevel`;
   - subtracts its `delayAdjustment` from `customDistance`;
